@@ -1,0 +1,21 @@
+name: test
+on:
+  push:
+    branches: [master]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/kafka-lite-test
+          key: kafka-${{ hashFiles('test/run.sh') }}
+      - run: mvn -B package -Ddir=/tmp/codecrafters-build-kafka-java
+      - run: test/run.sh java -jar /tmp/codecrafters-build-kafka-java/codecrafters-kafka.jar

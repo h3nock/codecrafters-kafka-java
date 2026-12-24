@@ -1,35 +1,64 @@
-[![progress-banner](https://backend.codecrafters.io/progress/kafka/cdec6c1c-cf07-421d-9cb4-4277719da393)](https://app.codecrafters.io/users/codecrafters-bot?r=2qF)
+# Kafka-Lite
 
-This is a starting point for Java solutions to the
-["Build Your Own Kafka" Challenge](https://codecrafters.io/challenges/kafka).
+A small, read-only Kafka broker in plain Java, with no dependencies. Point it at the files a real Kafka broker left on
+disk, and Kafka's own command line tools can list the topics and read the messages through it.
 
-In this challenge, you'll build a toy Kafka clone that's capable of accepting
-and responding to APIVersions & Fetch API requests. You'll also learn about
-encoding and decoding messages using the Kafka wire protocol. You'll also learn
-about handling the network protocol, event loops, TCP sockets and more.
+I started it with the [CodeCrafters "Build your own Kafka"](https://codecrafters.io/challenges/kafka) challenge to
+learn how Kafka's network protocol and storage work.
 
-**Note**: If you're viewing this repo on GitHub, head over to
-[codecrafters.io](https://codecrafters.io) to try the challenge.
+## Try it
 
-# Passing the first stage
-
-The entry point for your Kafka implementation is in `src/main/java/Main.java`.
-Study and uncomment the relevant code, and push your changes to pass the first
-stage:
+You need Java 21 or later and Maven.
 
 ```sh
-git commit -am "pass 1st stage" # any msg
-git push origin master
+./your_program.sh path/to/server.properties
 ```
 
-That's all!
+It reads `node.id`, `listeners` and `log.dirs` from the file. Without a file it uses port 9092 and
+`/tmp/kraft-combined-logs`. Stop the real broker first, because both would use the same port. Then:
 
-# Stage 2 & beyond
+```sh
+kafka-topics.sh --bootstrap-server localhost:9092 --list
+kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --partition 0 --offset earliest
+```
 
-Note: This section is for stages 2 and beyond.
+`--partition` is needed because Kafka-Lite doesn't have consumer groups.
 
-1. Ensure you have `mvn` installed locally
-1. Run `./your_program.sh` to run your Kafka broker, which is implemented in
-   `src/main/java/Main.java`.
-1. Commit your changes and run `git push origin master` to submit your solution
-   to CodeCrafters. Test output will be streamed to your terminal.
+## How it works
+
+| Request | Version | What it does |
+| --- | --- | --- |
+| ApiVersions | 0-4 | Tells the client what the broker supports |
+| Metadata | 12 | Lists brokers, topics and partitions |
+| DescribeTopicPartitions | 0 | Lists the partitions of some topics |
+| ListOffsets | 6 | Gives the first and last offset of a partition |
+| Fetch | 16 | Sends messages from disk |
+
+- `ClientConnection` reads requests from a socket and passes each one to the class named after it. Every client gets
+  its own thread.
+- `LogDirectory` finds out which topics exist by replaying the `__cluster_metadata` log, where Kafka keeps its own
+  state as ordinary records.
+- `PartitionLog` finds the right segment file for an offset and copies whole record batches out of it. Batches have the
+  same bytes on disk and on the network, so messages are never decoded, and compressed ones just work.
+
+## Tests
+
+```sh
+mvn -B package -Ddir=/tmp/codecrafters-build-kafka-java
+test/run.sh java -jar /tmp/codecrafters-build-kafka-java/codecrafters-kafka.jar
+```
+
+The script starts a real Apache Kafka 4.1.1 (downloaded the first time), writes messages with it and stops it. Then it
+starts Kafka-Lite on the same files and compares what Kafka's tools read back. It takes any command that starts a
+broker, so it can test a version in another language too.
+
+## Limits
+
+- Read-only: no producing, and no creating topics.
+- No consumer groups, so consumers have to name a partition.
+- Only tested with Kafka's Java client. Clients built on librdkafka (such as `confluent-kafka` for Python) don't work
+  yet, because they expect a broker to support producing.
+- Can't find offsets by time, and ignores `read_committed`, so messages from aborted transactions are sent too.
+- Can't read metadata snapshots. If Kafka has already deleted the start of its metadata log, Kafka-Lite answers with an
+  error in its log and closes the connection.
+- Scans segment files from the start instead of using Kafka's index files, so large segments are slow.
